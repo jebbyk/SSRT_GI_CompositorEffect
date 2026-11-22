@@ -4,7 +4,7 @@ extends Resource
 
 signal s_changed
 
-@export_category("Trace settings")
+@export_group("Raytracing")
 ## How many random hemisphere rays are traced per pixel each frame.
 ## Results are averaged, so higher = less noise at a linear cost.
 @export_range(1, 1024, 1) var rays_amount: int = 8:
@@ -122,9 +122,62 @@ signal s_changed
 			return
 		far_plane = value
 		s_changed.emit()
-	
-	
-@export_category("Denoise settings")
+
+
+## Fog-aware compositing. The engine bakes fog into pixels before any compositor
+## effect can run, so this: un-fogs the bounce sources in the trace, attenuates the
+## composited GI by the scene fog's transmittance, and applies occlusion in unfogged
+## space (occluded pixels darken toward the fog color, not through it).
+## Not modeled: volumetric fog (its transmittance is not exposed to effects), fog
+## aerial perspective and sun scatter (need octmap/sun data).
+@export var fog_attenuates_gi: bool = true:
+	set(value):
+		if fog_attenuates_gi == value:
+			return
+		fog_attenuates_gi = value
+		s_changed.emit()
+
+
+## Fallback fog mode used only when no SSRTAlbedoSource is wired (or its mirrored
+## camera has no Environment): DEPTH uses the fog_depth_begin/end/curve falloff,
+## EXPONENTIAL the density falloff. Normally leave as-is — the mode is auto-detected
+## from the Environment each frame via the albedo handoff. Hidden from the Inspector
+## (@export_storage: persisted, settable from code); no effect when fog_attenuates_gi
+## is off.
+@export_storage var fog_mode: Environment.FogMode = Environment.FOG_MODE_EXPONENTIAL:
+	set(value):
+		if fog_mode == value:
+			return
+		fog_mode = value
+		s_changed.emit()
+
+
+enum DebugView { NONE, MOTION_VECTORS, UNLIT_ALBEDO, DEPTH, OFFSCREEN_FACES, GI }
+
+## Debug overlay replacing the effect output. MOTION_VECTORS: black = static, R/G = x/y motion
+## (64 px = full range), red = previous position off-screen. UNLIT_ALBEDO: the unlit albedo the
+## GI bounce modulates by (lit-color fallback where no source viewport is wired up).
+## DEPTH: grayscale of the raw scene-depth sample the GI reads (near = dark, far = bright,
+## sky = white). OFFSCREEN_FACES: the live side-capture textures tiled 3x2, each side's
+## color modulated by its captured linear depth (near = dark, far = bright, sky = white,
+## black = texel never written; colored borders: red=right, green=left, blue=up,
+## yellow=down, magenta=back, white cell=main view reference).
+## GI: the TEMPORALLY ACCUMULATED bounce light — the same history the mix pass
+## composites from (EMA: this frame's history slot; BOX: average of the valid slices).
+## 0.03125 gray base + Reinhard-compressed raw per-ray bounce, color kept. The trace's
+## bounce/occlusion intensity scales are divided out; the accumulated AO darkens the map
+## (x(1-occ)) like the composite. No albedo/lit-color modulation, no fog. Sky black (history
+## is never written there). Matches the composited result's noise/smoothing.
+## All debug views skip the normal composite.
+@export var debug_view: DebugView = DebugView.NONE:
+	set(value):
+		if debug_view == value:
+			return
+		debug_view = value
+		s_changed.emit()
+
+
+@export_group("Denoising")
 ## Tap distance in pixels of the first denoise pass (3x3 edge-aware kernel at +/-offset); each later pass triples the offset.
 ## Sets the base width of the denoise pyramid.
 @export_range(1, 10, 1) var blur_kernel_size: int = 2:
@@ -154,7 +207,7 @@ signal s_changed
 
 ## Maximum abs(dot(center normal, direction to sample)) before a sample is rejected — rejects samples whose plane diverges too far.
 ## Lower = tighter plane coherence.
-@export_range(0.0, 1.0, 0.001) var blur_plane_treshold: float = 0.35:
+@export_range(0.0, 1.0, 0.001) var blur_plane_treshold: float = 0.42:
 	set(value):
 		if blur_plane_treshold == value:
 			return
@@ -162,7 +215,6 @@ signal s_changed
 		s_changed.emit()
 
 
-@export_category("Temporal settings")
 enum AccumulationMode { EMA, BOX8, BOX16F }
 
 ## Accumulation mode. EMA: exponential, ~N-frame window. BOX8: exact flat N-frame
@@ -218,36 +270,7 @@ enum AccumulationMode { EMA, BOX8, BOX16F }
 		s_changed.emit()
 
 
-@export_category("Fog settings")
-## Fog-aware compositing. The engine bakes fog into pixels before any compositor
-## effect can run, so this: un-fogs the bounce sources in the trace, attenuates the
-## composited GI by the scene fog's transmittance, and applies occlusion in unfogged
-## space (occluded pixels darken toward the fog color, not through it).
-## Not modeled: volumetric fog (its transmittance is not exposed to effects), fog
-## aerial perspective and sun scatter (need octmap/sun data).
-@export var fog_attenuates_gi: bool = true:
-	set(value):
-		if fog_attenuates_gi == value:
-			return
-		fog_attenuates_gi = value
-		s_changed.emit()
-
-
-## Fallback fog mode used only when no SSRTAlbedoSource is wired (or its mirrored
-## camera has no Environment): DEPTH uses the fog_depth_begin/end/curve falloff,
-## EXPONENTIAL the density falloff. Normally leave as-is — the mode is auto-detected
-## from the Environment each frame via the albedo handoff. Hidden from the Inspector
-## (@export_storage: persisted, settable from code); no effect when fog_attenuates_gi
-## is off.
-@export_storage var fog_mode: Environment.FogMode = Environment.FOG_MODE_EXPONENTIAL:
-	set(value):
-		if fog_mode == value:
-			return
-		fog_mode = value
-		s_changed.emit()
-
-
-@export_category("Offscreen capture")
+@export_group("Offscreen capture")
 ## Master switch for offscreen side capture: five extra scene renders (right/left/up/down/back
 ## around the camera) so rays leaving the screen can still hit geometry outside the main view.
 ## Off = rays miss to sky exactly as before, and the side viewports never render (zero cost).
@@ -315,7 +338,7 @@ enum AccumulationMode { EMA, BOX8, BOX16F }
 ## Times per second each side viewport re-renders the scene. Between renders a side
 ## holds its last frame (offscreen hits get stale under motion at low rates).
 ## 60 = re-render every frame.
-@export_range(1, 60, 1) var face_update_frequency: int = 10:
+@export_range(1, 60, 1) var face_update_frequency: int = 5:
 	set(value):
 		value = clampi(value, 1, 60)
 		if face_update_frequency == value:
@@ -347,32 +370,6 @@ func face_mask() -> int:
 	if capture_face_back:
 		mask |= 16
 	return mask
-
-
-@export_category("Debug")
-enum DebugView { NONE, MOTION_VECTORS, UNLIT_ALBEDO, DEPTH, OFFSCREEN_FACES, GI }
-
-## Debug overlay replacing the effect output. MOTION_VECTORS: black = static, R/G = x/y motion
-## (64 px = full range), red = previous position off-screen. UNLIT_ALBEDO: the unlit albedo the
-## GI bounce modulates by (lit-color fallback where no source viewport is wired up).
-## DEPTH: grayscale of the raw scene-depth sample the GI reads (near = dark, far = bright,
-## sky = white). OFFSCREEN_FACES: the live side-capture textures tiled 3x2, each side's
-## color modulated by its captured linear depth (near = dark, far = bright, sky = white,
-## black = texel never written; colored borders: red=right, green=left, blue=up,
-## yellow=down, magenta=back, white cell=main view reference).
-## GI: the TEMPORALLY ACCUMULATED bounce light — the same history the mix pass
-## composites from (EMA: this frame's history slot; BOX: average of the valid slices).
-## 0.03125 gray base + Reinhard-compressed raw per-ray bounce, color kept. The trace's
-## bounce/occlusion intensity scales are divided out; the accumulated AO darkens the map
-## (x(1-occ)) like the composite. No albedo/lit-color modulation, no fog. Sky black (history
-## is never written there). Matches the composited result's noise/smoothing.
-## All debug views skip the normal composite.
-@export var debug_view: DebugView = DebugView.NONE:
-	set(value):
-		if debug_view == value:
-			return
-		debug_view = value
-		s_changed.emit()
 
 
 ## History bytes/pixel for the VRAM estimate: BOX8 = 4 (RGBA8), EMA/BOX16F = 8 (RGBA16F).
