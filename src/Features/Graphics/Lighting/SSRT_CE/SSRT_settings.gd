@@ -327,7 +327,7 @@ enum AccumulationMode { EMA, BOX8, BOX16F }
 ## view). Each side is a full extra scene render, and the trace-side sampling cost
 ## grows with the array leaving the GPU cache — measured indistinguishable above
 ## 64 px, so the ladder stops at 256.
-@export_enum("8", "16", "32", "64", "128", "256") var face_resolution: int = 2:
+@export_enum("8", "16", "32", "64", "128", "256") var face_resolution: int = 3:
 	set(value):
 		value = clampi(value, 0, 5)
 		if face_resolution == value:

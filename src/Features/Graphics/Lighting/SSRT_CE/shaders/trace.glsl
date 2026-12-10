@@ -124,16 +124,12 @@ vec4 normal_roughness_compatibility(vec4 p_normal_roughness) {
 //rotations do not commute with squashing. First face whose frustum contains the point
 //and passes the depth window + grazing test wins; a rejected face falls through to
 //the next. Returns vec4(color, 1) on hit, vec4(0) on miss.
-vec4 face_trace(vec3 probePosition, vec3 probeDirection, float stepLength)
+vec4 face_trace(vec3 probePosition, vec3 probeDirection, float stepLength,
+	vec3 squash, float p00, float p11,
+	float cy, float sy, float cp, float sp)
 {
-	vec3 squash = vec3(2.0 / scene.data.projection_matrix[0][0],
-	                   2.0 / scene.data.projection_matrix[1][1], 1.0);
 	vec3 p = probePosition * squash;
 	vec3 dir_v = normalize(probeDirection * squash);
-	float p00 = scene.data.projection_matrix[0][0];
-	float p11 = scene.data.projection_matrix[1][1];
-	float cy = cos(params.face_yaw), sy = sin(params.face_yaw);
-	float cp = cos(params.face_pitch), sp = sin(params.face_pitch);
 	float best_d = -1.0;
 	vec4 best = vec4(0);
 
@@ -227,6 +223,16 @@ void main() {
 
 	float aspectRatio = vec2(size).y / vec2(size).x;
 
+	//Per-pixel invariants for the face branch: the projection squash and the
+	//face yaw/pitch rotation. They depend only on scene data + push constants
+	//(both constant within a frame), so compute them ONCE here instead of
+	//re-deriving them inside face_trace on every step x every ray.
+	float p00 = scene.data.projection_matrix[0][0];
+	float p11 = scene.data.projection_matrix[1][1];
+	vec3 squash = vec3(2.0 / p00, 2.0 / p11, 1.0);
+	float cy = cos(params.face_yaw), sy = sin(params.face_yaw);
+	float cp = cos(params.face_pitch), sp = sin(params.face_pitch);
+
 	for(float i = 1.0; i < settings.data.rays_amount + 1.0; i += 1.0){
 		vec3 rayStart = vec3(
 			centredTexCoord.x * depth,
@@ -267,7 +273,7 @@ void main() {
 				}
 				//Side capture on: keep marching, probing the face buffers each step.
 				exited_offscreen = true;
-				vec4 face_hit = face_trace(probePosition, probeDirection, stepLength);
+				vec4 face_hit = face_trace(probePosition, probeDirection, stepLength, squash, p00, p11, cy, sy, cp, sp);
 				if(face_hit.a > 0.5) {
 					GI.a += 1.0;
 					GI.rgb += face_hit.rgb;
